@@ -72,6 +72,7 @@ function api(req) {
       case 'login':   return { ok: true };
       case 'list':    return { ok: true, items: readAll_() };
       case 'history': return { ok: true, history: readHistory_() };
+      case 'xlsx':    return xlsx_();
       case 'info': {
         const ss = SpreadsheetApp.getActiveSpreadsheet();
         return { ok: true, sheetUrl: ss.getUrl(),
@@ -93,10 +94,53 @@ function api(req) {
   }
 }
 
+/* ---------- 구글 시트 전체를 엑셀(xlsx)로: 시트 주인이 받는 파일과 같은 것 ---------- */
+
+function xlsx_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  SpreadsheetApp.flush();
+  const res = UrlFetchApp.fetch('https://docs.google.com/spreadsheets/d/' + ss.getId() + '/export?format=xlsx',
+    { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) return { ok: false, msg: '엑셀을 만들지 못했습니다 (' + res.getResponseCode() + ')' };
+  return { ok: true, name: ss.getName() + '.xlsx', b64: Utilities.base64Encode(res.getBlob().getBytes()) };
+}
+
+// 편집기에서 한 번 실행: 새 권한(외부 주소 읽기) 승인 + 엑셀 만들기 확인
+function checkXlsx() {
+  const r = xlsx_();
+  Logger.log(r.ok ? '엑셀 OK: ' + r.name + ' ' + r.b64.length + '자' : r.msg);
+}
+
+// 편집기에서 한 번 실행: 2026-12-04 한글 자판으로 들어간 로트(ㅏ → K) 바로잡기
+function fixKoreanLot1204() {
+  const n = SpreadsheetApp.getActiveSpreadsheet().createTextFinder('ㅏ87264700').replaceAllWith('K87264700');
+  Logger.log('바꾼 칸: ' + n);
+}
+
+/* ---------- 한글 자판 상태로 들어온 코드 바로잡기 (예: K → ㅏ, RK → 가) ---------- */
+const KO_KEYS = {'ㄱ':'r','ㄲ':'R','ㄳ':'rt','ㄴ':'s','ㄵ':'sw','ㄶ':'sg','ㄷ':'e','ㄸ':'E','ㄹ':'f','ㄺ':'fr','ㄻ':'fa','ㄼ':'fq','ㄽ':'ft','ㄾ':'fx','ㄿ':'fv','ㅀ':'fg','ㅁ':'a','ㅂ':'q','ㅃ':'Q','ㅄ':'qt','ㅅ':'t','ㅆ':'T','ㅇ':'d','ㅈ':'w','ㅉ':'W','ㅊ':'c','ㅋ':'z','ㅌ':'x','ㅍ':'v','ㅎ':'g','ㅏ':'k','ㅐ':'o','ㅑ':'i','ㅒ':'O','ㅓ':'j','ㅔ':'p','ㅕ':'u','ㅖ':'P','ㅗ':'h','ㅘ':'hk','ㅙ':'ho','ㅚ':'hl','ㅛ':'y','ㅜ':'n','ㅝ':'nj','ㅞ':'np','ㅟ':'nl','ㅠ':'b','ㅡ':'m','ㅢ':'ml','ㅣ':'l'};
+const KO_CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+const KO_JUNG = 'ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ';
+const KO_JONG = ['', 'ㄱ','ㄲ','ㄳ','ㄴ','ㄵ','ㄶ','ㄷ','ㄹ','ㄺ','ㄻ','ㄼ','ㄽ','ㄾ','ㄿ','ㅀ','ㅁ','ㅂ','ㅄ','ㅅ','ㅆ','ㅇ','ㅈ','ㅊ','ㅋ','ㅌ','ㅍ','ㅎ'];
+function koToEn_(s) {
+  s = String(s || '');
+  if (!/[ㄱ-ㅣ가-힣]/.test(s)) return s;
+  let out = '';
+  for (const ch of s) {
+    const c = ch.charCodeAt(0);
+    if (c >= 0xAC00 && c <= 0xD7A3) {
+      const i = c - 0xAC00;
+      out += (KO_KEYS[KO_CHO[Math.floor(i / 588)]] + KO_KEYS[KO_JUNG[Math.floor((i % 588) / 28)]] + (i % 28 ? KO_KEYS[KO_JONG[i % 28]] : '')).toUpperCase();
+    } else if (KO_KEYS[ch]) out += KO_KEYS[ch].toUpperCase();
+    else out += ch;
+  }
+  return out;
+}
+
 /* ---------- 코드 해석 · 판정 ---------- */
 
 function parseQR_(text) {
-  const s = String(text || '').trim().replace(/^</, '').replace(/>$/, '').trim();
+  const s = koToEn_(text).trim().replace(/^</, '').replace(/>$/, '').trim();
   const f = s.split('$').map(function (x) { return x.trim(); });
   if (f.length < 3) return null;
   const p0 = f[0];

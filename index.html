@@ -228,7 +228,7 @@ input[type=text],input[type=search]{font:inherit;font-family:var(--font-mono);fo
       <p class="hint">하루 마감으로 보관된 모든 기록입니다. 이 페이지를 여는 사람 모두 같은 기록을 봅니다.</p>
       <div class="htools">
         <input type="search" id="hq" placeholder="형번·로트·시리얼·비고·날짜 검색">
-        <button class="btn" id="hExport" type="button">엑셀 받기</button>
+        <button class="btn" id="hExport" type="button" title="구글 시트 전체(모든 시트)를 엑셀 파일로 받습니다">엑셀 받기 (시트 전체)</button>
       </div>
       <div class="tablewrap" id="hList"></div>
     </div>
@@ -355,8 +355,27 @@ async function refresh(force){
 }
 
 /* ---------- 체험 모드 (SCRIPT_URL 비어 있을 때: 이 기기에만 저장) ---------- */
+/* 한글 자판 상태로 들어온 코드 바로잡기 (예: K → ㅏ, RK → 가). 서버도 같은 계산 */
+const KO_KEYS = {'ㄱ':'r','ㄲ':'R','ㄳ':'rt','ㄴ':'s','ㄵ':'sw','ㄶ':'sg','ㄷ':'e','ㄸ':'E','ㄹ':'f','ㄺ':'fr','ㄻ':'fa','ㄼ':'fq','ㄽ':'ft','ㄾ':'fx','ㄿ':'fv','ㅀ':'fg','ㅁ':'a','ㅂ':'q','ㅃ':'Q','ㅄ':'qt','ㅅ':'t','ㅆ':'T','ㅇ':'d','ㅈ':'w','ㅉ':'W','ㅊ':'c','ㅋ':'z','ㅌ':'x','ㅍ':'v','ㅎ':'g','ㅏ':'k','ㅐ':'o','ㅑ':'i','ㅒ':'O','ㅓ':'j','ㅔ':'p','ㅕ':'u','ㅖ':'P','ㅗ':'h','ㅘ':'hk','ㅙ':'ho','ㅚ':'hl','ㅛ':'y','ㅜ':'n','ㅝ':'nj','ㅞ':'np','ㅟ':'nl','ㅠ':'b','ㅡ':'m','ㅢ':'ml','ㅣ':'l'};
+const KO_CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+const KO_JUNG = 'ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ';
+const KO_JONG = ['', 'ㄱ','ㄲ','ㄳ','ㄴ','ㄵ','ㄶ','ㄷ','ㄹ','ㄺ','ㄻ','ㄼ','ㄽ','ㄾ','ㄿ','ㅀ','ㅁ','ㅂ','ㅄ','ㅅ','ㅆ','ㅇ','ㅈ','ㅊ','ㅋ','ㅌ','ㅍ','ㅎ'];
+function koToEn(s){
+  s = String(s||"");
+  if (!/[ㄱ-ㅣ가-힣]/.test(s)) return s;
+  let out = "";
+  for (const ch of s){
+    const c = ch.charCodeAt(0);
+    if (c >= 0xAC00 && c <= 0xD7A3){
+      const i = c - 0xAC00;
+      out += (KO_KEYS[KO_CHO[Math.floor(i/588)]] + KO_KEYS[KO_JUNG[Math.floor((i%588)/28)]] + (i%28 ? KO_KEYS[KO_JONG[i%28]] : "")).toUpperCase();
+    } else if (KO_KEYS[ch]) out += KO_KEYS[ch].toUpperCase();
+    else out += ch;
+  }
+  return out;
+}
 function parseQR(text){
-  const s = String(text||"").trim().replace(/^</,"").replace(/>$/,"").trim();
+  const s = koToEn(text).trim().replace(/^</,"").replace(/>$/,"").trim();
   const f = s.split("$").map(x=>x.trim());
   if (f.length < 3) return null;
   const p0 = f[0];
@@ -1003,7 +1022,22 @@ $("#hToggle").addEventListener("click", ()=>{
   if (hOpen){ renderHistory(); loadHistory(); }
 });
 $("#hq").addEventListener("input", e=>{ hQuery = e.target.value.trim().toLowerCase(); renderHistory(); });
-$("#hExport").addEventListener("click", ()=>exportFile(hShown(), "지난기록"));
+// 구글 시트 전체를 엑셀로 받기 (시트 주인이 받는 파일과 같은 것)
+$("#hExport").addEventListener("click", async ()=>{
+  const b = $("#hExport"); if (b.disabled) return;
+  b.disabled = true; const label = b.textContent; b.textContent = "받는 중…";
+  try{
+    const r = await callServer({action:"xlsx"});
+    if (!r || !r.ok || !r.b64){ toast((r && r.msg) || "엑셀을 받지 못했습니다."); return; }
+    const bin = atob(r.b64), u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([u], {type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));
+    a.download = r.name || "기록.xlsx"; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href), 10000);
+  }catch(e){ if (!(e && e.message === "auth")) toast("엑셀을 받지 못했습니다. 인터넷 연결을 확인하세요."); }
+  finally{ b.disabled = false; b.textContent = label; }
+});
 
 /* ---------- 잠금 화면 ---------- */
 function start(){
