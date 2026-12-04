@@ -96,13 +96,47 @@ function api(req) {
 
 /* ---------- 구글 시트 전체를 엑셀(xlsx)로: 시트 주인이 받는 파일과 같은 것 ---------- */
 
+// "종합" 시트: 입고일 · 형번별 입고 수량 / 합격 / 불합격 / 리워크 (전체이력 + 지금 기록)
+const SUMMARY_NAME = '종합';
+function buildSummary_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+  const map = {};
+  readHistory_().concat(readAll_()).forEach(function (it) {
+    if (!it.scannedAt) return;
+    const day = Utilities.formatDate(new Date(it.scannedAt), tz, 'yyyy-MM-dd');
+    const key = day + '|' + it.model;
+    const m = map[key] || (map[key] = [day, it.model, 0, 0, 0, 0]);
+    if (it.rework) m[5]++; else m[2]++;
+    const st = status_(it.results);
+    if (st === 'PASS') m[3]++;
+    else if (st === 'FAIL') m[4]++;
+  });
+  const rows = Object.keys(map).map(function (k) { return map[k]; })
+    .sort(function (a, b) { return a[0] !== b[0] ? (a[0] < b[0] ? 1 : -1) : (a[1] < b[1] ? -1 : 1); });
+  let sh = ss.getSheetByName(SUMMARY_NAME);
+  if (!sh) sh = ss.insertSheet(SUMMARY_NAME, 0); else sh.clear();
+  sh.getRange(1, 1, 1, 6).setValues([['날짜', '형번', '입고 수량', '합격', '불합격', '리워크']])
+    .setFontWeight('bold').setBackground('#dcefe9');
+  sh.setFrozenRows(1);
+  if (rows.length) {
+    const r = sh.getRange(2, 1, rows.length, 6);
+    r.setNumberFormats(rows.map(function () { return ['@', '@', '0', '0', '0', '0']; }));
+    r.setValues(rows);
+  }
+  sh.getRange(rows.length + 3, 1).setValue('기준: 입고일별 · 입고 수량 = 처음 등록한 샘플(리워크 재등록 제외) · 리워크 = 재측정으로 다시 등록한 건 · 합격/불합격 = 그날 등록된 건의 판정(측정 중은 빼고 셈)');
+  sh.autoResizeColumns(1, 6);
+}
+
 function xlsx_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
+  buildSummary_();
   SpreadsheetApp.flush();
   const res = UrlFetchApp.fetch('https://docs.google.com/spreadsheets/d/' + ss.getId() + '/export?format=xlsx',
     { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
   if (res.getResponseCode() !== 200) return { ok: false, msg: '엑셀을 만들지 못했습니다 (' + res.getResponseCode() + ')' };
-  return { ok: true, name: ss.getName() + '.xlsx', b64: Utilities.base64Encode(res.getBlob().getBytes()) };
+  const today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+  return { ok: true, name: today + ' 시험이력.xlsx', b64: Utilities.base64Encode(res.getBlob().getBytes()) };
 }
 
 // 편집기에서 한 번 실행: 새 권한(외부 주소 읽기) 승인 + 엑셀 만들기 확인
