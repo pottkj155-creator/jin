@@ -101,13 +101,17 @@ const SUMMARY_NAME = '종합';
 function buildSummary_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const tz = ss.getSpreadsheetTimeZone();
-  const map = {};
-  readHistory_().concat(readAll_()).forEach(function (it) {
-    if (!it.scannedAt) return;
+  const map = {}, seen = {};
+  readHistory_().concat(readAll_())
+    .filter(function (it) { return it.scannedAt; })
+    .sort(function (a, b) { return a.scannedAt - b.scannedAt; })
+    .forEach(function (it) {
     const day = Utilities.formatDate(new Date(it.scannedAt), tz, 'yyyy-MM-dd');
     const key = day + '|' + it.model;
     const m = map[key] || (map[key] = [day, it.model, 0, 0, 0, 0]);
-    if (it.rework) m[5]++; else m[2]++;
+    // 같은 코드는 처음 입고한 날에만 입고로 셈 (측정 없이 다음 날 다시 등록된 것은 빼기)
+    if (it.rework) m[5]++;
+    else if (!seen[it.raw]) { m[2]++; seen[it.raw] = true; }
     const st = status_(it.results);
     if (st === 'PASS') m[3]++;
     else if (st === 'FAIL') m[4]++;
@@ -124,7 +128,7 @@ function buildSummary_() {
     r.setNumberFormats(rows.map(function () { return ['@', '@', '0', '0', '0', '0']; }));
     r.setValues(rows);
   }
-  sh.getRange(rows.length + 3, 1).setValue('기준: 입고일별 · 입고 수량 = 처음 등록한 샘플(리워크 재등록 제외) · 리워크 = 재측정으로 다시 등록한 건 · 합격/불합격 = 그날 등록된 건의 판정(측정 중은 빼고 셈)');
+  sh.getRange(rows.length + 3, 1).setValue('기준: 입고일별 · 입고 수량 = 처음 입고한 날에만 셈(리워크 재등록·측정 없이 다시 등록한 것 제외) · 리워크 = 재측정으로 다시 등록한 건 · 합격/불합격 = 그날 등록된 건의 판정(측정 중은 빼고 셈)');
   sh.autoResizeColumns(1, 6);
 }
 
