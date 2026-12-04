@@ -144,12 +144,28 @@ input[type=text],input[type=search]{font:inherit;font-family:var(--font-mono);fo
 .live .caminfo{color:rgba(255,255,255,.6);font-size:11px;text-align:center}
 .live .focus-ring{position:absolute;width:70px;height:70px;margin:-35px 0 0 -35px;border:2px solid #ffd54a;border-radius:50%;pointer-events:none}
 .live .top-hint small{font-size:12px;opacity:.85}
+.lock{position:fixed;inset:0;z-index:200;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:24px}
+.lock form{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:22px;width:100%;max-width:360px;display:flex;flex-direction:column;gap:12px}
+.lock h2{margin:0;font-size:18px}
+.lock input[type=password]{font:inherit;font-size:16px;padding:12px;border:1px solid var(--line);border-radius:10px}
+.lock label{font-size:14px;color:var(--muted);display:flex;gap:6px;align-items:center}
+.lock .err{color:var(--fail);font-size:14px;margin:0;min-height:1em}
+.history{margin-top:24px;border-top:1px solid var(--line);padding-top:16px}
+.history .sumhead button{font:inherit;font-size:14px}
+.history .htools{display:flex;gap:8px;margin:10px 0}
+.history .htools input{flex:1;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:10px;min-width:0}
+.htable{width:100%;border-collapse:collapse;font-size:13px}
+.htable th{font-size:11px;font-weight:600;color:var(--muted);text-align:left;padding:4px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+.htable td{padding:6px;border-bottom:1px solid var(--line);white-space:nowrap}
+.htable td.n{white-space:normal;min-width:120px}
+.htable .pass{color:var(--pass);font-weight:700} .htable .fail{color:var(--fail);font-weight:700} .htable .wait,.htable .retest{color:var(--wait);font-weight:700}
+.lockbtn{background:none;border:none;font:inherit;font-size:13px;color:var(--muted);cursor:pointer;padding:4px}
 .live .top-hint{position:absolute;top:calc(16px + env(safe-area-inset-top,0px));left:0;right:0;text-align:center;color:#fff;font-size:14px;text-shadow:0 1px 3px #000}
 </style>
 </head>
 <body>
 <header><div class="wrap">
-  <div class="top"><h1>샘플 입고 시험기록</h1><span class="sync" id="syncWrap"><span id="sync">연결 중…</span><button id="refresh" type="button" aria-label="새로고침">↻</button></span></div>
+  <div class="top"><h1>샘플 입고 시험기록</h1><span class="sync" id="syncWrap"><span id="sync">연결 중…</span><button id="refresh" type="button" aria-label="새로고침">↻</button><button class="lockbtn" id="lockBtn" type="button" title="이 기기에서 비밀번호 지우고 잠그기">잠금</button></span></div>
   <div class="counts" id="counts">
     <button class="count" data-f="all" aria-pressed="true"><b id="c-all">0</b><span>전체</span></button>
     <button class="count wait" data-f="todo" aria-pressed="false"><b id="c-todo">0</b><span>측정 대기</span></button>
@@ -204,7 +220,31 @@ input[type=text],input[type=search]{font:inherit;font-family:var(--font-mono);fo
     <a id="sheetLink" href="#" target="_blank" rel="noopener">구글 시트 열기 ↗ (시트 주인 계정만)</a>
   </div>
   <div class="list" id="list"><div class="empty">불러오는 중…</div></div>
+
+  <section class="history" aria-label="지난 기록">
+    <div class="sumhead"><h2>지난 기록 <small id="hCount" style="color:var(--muted);font-weight:400"></small></h2>
+      <button class="btn" id="hToggle" type="button">펼치기</button></div>
+    <div id="hBody" hidden>
+      <p class="hint">하루 마감으로 보관된 모든 기록입니다. 이 페이지를 여는 사람 모두 같은 기록을 봅니다.</p>
+      <div class="htools">
+        <input type="search" id="hq" placeholder="형번·로트·시리얼·비고·날짜 검색">
+        <button class="btn" id="hExport" type="button">엑셀 받기</button>
+      </div>
+      <div class="tablewrap" id="hList"></div>
+    </div>
+  </section>
 </main>
+
+<div class="lock" id="lock" hidden>
+  <form id="lockForm" autocomplete="off">
+    <h2>샘플 입고 시험기록</h2>
+    <p style="margin:0;font-size:14px;color:var(--muted)">비밀번호를 넣어야 볼 수 있습니다.</p>
+    <input type="password" id="pw" placeholder="비밀번호" autocomplete="current-password" required>
+    <label><input type="checkbox" id="pwKeep" checked> 이 기기에서 기억하기</label>
+    <p class="err" id="pwErr"></p>
+    <button class="btn primary" type="submit" id="pwBtn">열기</button>
+  </form>
+</div>
 
 <div class="live" id="live" hidden>
   <video id="video" playsinline muted></video>
@@ -248,14 +288,31 @@ const MAX_TRIES = 3;
 const $ = s => document.querySelector(s);
 const IS_GAS = typeof google !== "undefined" && google.script && google.script.run;
 const MODE = IS_GAS ? "gas" : (SCRIPT_URL ? "remote" : "demo");
-let items = [], filter = "all", query = "", flashId = null;
+let items = [], history = [], filter = "all", query = "", flashId = null;
+
+/* ---------- 비밀번호 (서버가 확인. 틀리면 기록을 하나도 내주지 않음) ---------- */
+const PW_KEY = "jin-pw";
+let PW = "", unlocked = MODE === "demo";
+try { PW = localStorage.getItem(PW_KEY) || sessionStorage.getItem(PW_KEY) || ""; } catch(e){}
+function forgetPw(){ PW = ""; try { localStorage.removeItem(PW_KEY); sessionStorage.removeItem(PW_KEY); } catch(e){} }
+function showLock(msg){
+  unlocked = false; items = []; history = [];
+  $("#lock").hidden = false; $("#pwErr").textContent = msg || ""; $("#pwBtn").disabled = false;
+  setTimeout(()=>$("#pw").focus(), 50);
+}
 
 /* ---------- 서버 호출 ---------- */
 function callServer(req){
-  if (MODE === "gas") return new Promise((res, rej) => google.script.run.withSuccessHandler(res).withFailureHandler(rej).api(req));
-  if (MODE === "remote") return fetch(SCRIPT_URL, {method:"POST", headers:{"Content-Type":"text/plain;charset=utf-8"}, body:JSON.stringify(req)})
+  req = Object.assign({pw: PW}, req);
+  let p;
+  if (MODE === "gas") p = new Promise((res, rej) => google.script.run.withSuccessHandler(res).withFailureHandler(rej).api(req));
+  else if (MODE === "remote") p = fetch(SCRIPT_URL, {method:"POST", headers:{"Content-Type":"text/plain;charset=utf-8"}, body:JSON.stringify(req)})
     .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); });
-  return new Promise(r => setTimeout(() => r(demoApi(req)), 300));
+  else p = new Promise(r => setTimeout(() => r(demoApi(req)), 300));
+  return p.then(res => {
+    if (res && res.auth === false && req.action !== "login"){ forgetPw(); showLock(res.msg); throw new Error("auth"); }
+    return res;
+  });
 }
 
 /* 저장은 순서대로 뒤에서 처리하고, 화면은 바로 바꿈 (대기시간 없음) */
@@ -266,7 +323,7 @@ function enqueue(req, onDone){
     if (res && res.items) serverItems = res.items;
     if (res && !res.ok && res.msg && !res.dup) toast(res.msg);
     if (onDone) onDone(res);
-  }).catch(() => { opFailed = true; })
+  }).catch(e => { if (!(e && e.message === "auth")) opFailed = true; })
   .then(() => {
     pendingOps--;
     if (pendingOps === 0){
@@ -288,7 +345,7 @@ function setSync(ok){
 }
 let loading = false;
 async function refresh(force){
-  if (loading || (pendingOps > 0 && !force)) return;
+  if (!unlocked || loading || (pendingOps > 0 && !force)) return;
   loading = true;
   try{
     const res = await callServer({action:"list"});
@@ -328,6 +385,8 @@ function demoApi(req){
   };
   const it = list.find(i => i.id === req.id);
   switch (req.action){
+    case "login": return {ok:true};
+    case "history": return {ok:true, history:[]};
     case "list": return out({ok:true});
     case "add": { const r = addOne(req.raw, req.rework); save(); return out(r); }
     case "addMany": { const rs = (req.raws||[]).map(addOne); save(); return out({ok:true, results:rs}); }
@@ -366,22 +425,26 @@ function addLocal(text, rework){
   const p = parseQR(text);
   if (!p) return {bad:true};
   const last = latestIn(items, p.raw);
-  let round = 0;
+  let round = 0, fromHistory = false;
   if (last){
     if (!rework) return {dup:true, item:last, canRework:true};
     round = (last.rework||0) + 1;
+  } else {
+    // 지금 목록엔 없지만 지난 기록(마감된 것)에 측정 기록이 있으면 회차를 하나 올림 (서버도 같은 계산)
+    const h = latestIn(history, p.raw);
+    if (h){ round = ((h.results||[]).length || rework) ? (h.rework||0) + 1 : (h.rework||0); fromHistory = true; }
   }
   const id = round ? p.raw + "#R" + round : p.raw;
   const item = {id, scannedAt:Date.now(), model:p.model, lot:p.lot, serial:p.serial, results:[], raw:p.raw, note:"", rework:round, saving:true};
   items.unshift(item);
-  return {ok:true, item};
+  return {ok:true, item, fromHistory};
 }
 function register(text){
   const r = addLocal(text);
   if (r.bad){ toast("코드 형식을 읽지 못했습니다: " + String(text).slice(0,40)); return r; }
   if (r.dup && r.canRework){ askRework(r.item); return r; }
   if (r.dup){ toast(`이미 등록된 샘플입니다 (${r.item.model} / ${r.item.lot})`); flash(r.item.id); return r; }
-  toast(`등록: ${r.item.model} / 로트 ${r.item.lot}`);
+  toast(r.item.rework ? `지난 기록 있음 → 리워크 ${r.item.rework}회 등록: ${r.item.model} / 로트 ${r.item.lot}` : `등록: ${r.item.model} / 로트 ${r.item.lot}`);
   flash(r.item.id);
   enqueue({action:"add", raw:text});
   return r;
@@ -881,6 +944,7 @@ $("#closeOk").addEventListener("click", async ()=>{
   enqueue({action:"closeDay"}, res=>{
     hideProgress();
     if (res && res.ok) toast(`마감 완료: ${res.archived}건을 '${res.sheet}' 시트에 보관했습니다.`);
+    loadHistory();
   });
   items = []; render(true);
 });
@@ -907,6 +971,63 @@ if (MODE === "demo"){
 setInterval(()=>{ if (!document.hidden && $("#live").hidden && !batchRunning) refresh(); }, 20000);
 document.addEventListener("visibilitychange", ()=>{ if (!document.hidden) refresh(); });
 
+/* ---------- 지난 기록 (하루 마감된 모든 기록, 모두에게 공유) ---------- */
+let hOpen = false, hQuery = "";
+async function loadHistory(){
+  if (!unlocked) return;
+  try{
+    const r = await callServer({action:"history"});
+    if (r && r.ok && r.history){ history = r.history; renderHistory(); }
+  }catch(e){}
+}
+function closedLabel(name){
+  const m = /(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})/.exec(name||"");
+  return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}` : (name||"");
+}
+function hShown(){
+  return history.filter(i => !hQuery || `${i.model} ${i.lot} ${i.serial} ${i.note||""} ${closedLabel(i.closed)}`.toLowerCase().includes(hQuery));
+}
+function renderHistory(){
+  $("#hCount").textContent = history.length ? `${history.length}건` : "";
+  if (!hOpen) return;
+  const list = hShown(), MAXROWS = 500;
+  if (!history.length){ $("#hList").innerHTML = `<div class="empty">아직 마감된 기록이 없습니다.</div>`; return; }
+  if (!list.length){ $("#hList").innerHTML = `<div class="empty">조건에 맞는 기록이 없습니다.</div>`; return; }
+  $("#hList").innerHTML = `<table class="htable"><thead><tr><th>마감</th><th>입고</th><th>형번</th><th>로트</th><th>시리얼</th><th>리워크</th><th>1차</th><th>2차</th><th>3차</th><th>판정</th><th>비고</th></tr></thead><tbody>` +
+    list.slice(0, MAXROWS).map(i=>{ const r = i.results||[], s = status(r);
+      return `<tr><td>${esc(closedLabel(i.closed))}</td><td>${fmt(i.scannedAt)}</td><td>${esc(i.model)}</td><td>${esc(i.lot)}</td><td>${esc(i.serial)}</td><td>${i.rework||0}</td><td>${r[0]||""}</td><td>${r[1]||""}</td><td>${r[2]||""}</td><td class="${s}">${LABEL[s]}</td><td class="n">${esc(i.note||"")}</td></tr>`;
+    }).join("") + `</tbody></table>` + (list.length > MAXROWS ? `<p class="hint">앞의 ${MAXROWS}건만 보여줍니다. 검색으로 좁히거나 엑셀로 받으세요.</p>` : "");
+}
+$("#hToggle").addEventListener("click", ()=>{
+  hOpen = !hOpen; $("#hBody").hidden = !hOpen; $("#hToggle").textContent = hOpen ? "접기" : "펼치기";
+  if (hOpen){ renderHistory(); loadHistory(); }
+});
+$("#hq").addEventListener("input", e=>{ hQuery = e.target.value.trim().toLowerCase(); renderHistory(); });
+$("#hExport").addEventListener("click", ()=>exportFile(hShown(), "지난기록"));
+
+/* ---------- 잠금 화면 ---------- */
+function start(){
+  unlocked = true; $("#lock").hidden = true;
+  refresh(true); loadLinks(); loadHistory();
+}
+async function tryLogin(pw, keep, silent){
+  PW = pw; $("#pwBtn").disabled = true; $("#pwErr").textContent = silent ? "" : "확인 중…";
+  try{
+    const r = await callServer({action:"login"});
+    if (r && r.ok){
+      try { (keep ? localStorage : sessionStorage).setItem(PW_KEY, pw); } catch(e){}
+      start(); return;
+    }
+    forgetPw(); showLock(r && r.msg || "비밀번호가 맞지 않습니다.");
+  }catch(e){ showLock("서버에 연결하지 못했습니다. 인터넷 연결을 확인하세요."); }
+}
+$("#lockForm").addEventListener("submit", e=>{
+  e.preventDefault();
+  const pw = $("#pw").value; if (!pw) return;
+  tryLogin(pw, $("#pwKeep").checked);
+});
+$("#lockBtn").addEventListener("click", ()=>{ forgetPw(); location.reload(); });
+
 // 해독 기능 상태 표시
 (async function diag(){
   const parts = [];
@@ -927,8 +1048,9 @@ document.addEventListener("visibilitychange", ()=>{ if (!document.hidden) refres
   $("#diag").textContent = "v10 · " + parts.join(" · ");
 })();
 window.__test = {parseQR, status, demoApi};
-refresh(true);
-loadLinks();
+if (MODE === "demo") start();
+else if (PW){ $("#lock").hidden = false; tryLogin(PW, !!(function(){ try { return localStorage.getItem(PW_KEY); } catch(e){} })(), true); }
+else showLock("");
 })();
 </script>
 </body>
